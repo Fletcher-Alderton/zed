@@ -565,6 +565,20 @@ impl ExtensionStore {
         &self.extension_index.extensions
     }
 
+    pub fn terminal_tab_presentation<'a>(
+        &'a self,
+        command: &str,
+        osc_title: &'a str,
+    ) -> Option<(&'a str, &'a str)> {
+        self.installed_extensions().values().find_map(|entry| {
+            entry
+                .manifest
+                .terminal_tab
+                .as_ref()?
+                .presentation(command, osc_title)
+        })
+    }
+
     /// Returns the status of the extension, where outstanding operations take
     /// precedence over the installed state.
     pub fn extension_status(&self, extension_id: &str) -> ExtensionStatus {
