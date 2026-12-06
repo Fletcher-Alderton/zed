@@ -85,6 +85,47 @@ impl From<&str> for ExtensionSnippets {
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Serialize, Deserialize)]
+pub struct TerminalTabManifestEntry {
+    pub command: String,
+    pub title_prefix: String,
+    pub icon_text: String,
+}
+
+impl TerminalTabManifestEntry {
+    pub fn presentation<'a>(
+        &'a self,
+        command: &str,
+        osc_title: &'a str,
+    ) -> Option<(&'a str, &'a str)> {
+        fn is_safe_text(text: &str) -> bool {
+            !text.chars().any(|ch| {
+                ch.is_control() || matches!(ch, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+        }
+
+        if self.command != command
+            || self.title_prefix.len() > 128
+            || self.title_prefix.trim().is_empty()
+            || !is_safe_text(&self.title_prefix)
+            || osc_title.len() > 1152
+        {
+            return None;
+        }
+        let title = osc_title.strip_prefix(&self.title_prefix)?.trim();
+        let icon = self.icon_text.trim();
+        if title.is_empty()
+            || title.chars().take(257).count() > 256
+            || !is_safe_text(title)
+            || icon.chars().count() != 1
+            || !is_safe_text(icon)
+        {
+            return None;
+        }
+        Some((title, icon))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Serialize, Deserialize)]
 pub struct ExtensionManifest {
     pub id: Arc<str>,
     pub name: String,
@@ -124,6 +165,8 @@ pub struct ExtensionManifest {
     pub debug_locators: BTreeMap<Arc<str>, DebugLocatorManifestEntry>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub language_model_providers: BTreeMap<Arc<str>, LanguageModelProviderManifestEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_tab: Option<TerminalTabManifestEntry>,
 }
 
 impl ExtensionManifest {
@@ -522,6 +565,7 @@ fn manifest_from_old_manifest(
         debug_adapters: Default::default(),
         debug_locators: Default::default(),
         language_model_providers: Default::default(),
+        terminal_tab: None,
     }
 }
 
@@ -533,6 +577,24 @@ mod tests {
     use crate::ProcessExecCapability;
 
     use super::*;
+
+    #[test]
+    fn terminal_tab_presentation_matches_command_and_title() {
+        let rule: TerminalTabManifestEntry =
+            toml::from_str("command = 'pi'\ntitle_prefix = 'π - '\nicon_text = 'π'").unwrap();
+        assert_eq!(
+            rule.presentation("pi", "π - Fix Terminal Tabs - z"),
+            Some(("Fix Terminal Tabs - z", "π")),
+        );
+        assert_eq!(rule.presentation("zsh", "π - Old session"), None);
+        assert_eq!(rule.presentation("pi", "Other title"), None);
+        assert_eq!(rule.presentation("pi", "π - "), None);
+        assert_eq!(rule.presentation("pi", "π - First\nSecond"), None);
+        assert_eq!(
+            rule.presentation("pi", &format!("π - {}", "a".repeat(257))),
+            None
+        );
+    }
 
     fn extension_manifest() -> ExtensionManifest {
         ExtensionManifest {
@@ -556,6 +618,7 @@ mod tests {
             debug_adapters: Default::default(),
             debug_locators: Default::default(),
             language_model_providers: BTreeMap::default(),
+            terminal_tab: None,
         }
     }
 

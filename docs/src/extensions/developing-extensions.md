@@ -72,6 +72,21 @@ my-extension/
     rust.json
 ```
 
+## Terminal tab presentation
+
+An extension can customize ordinary terminal tabs when a matching command is in the foreground and has set a terminal title using OSC 0 or OSC 2. Add a rule to `extension.toml`:
+
+```toml
+[terminal_tab]
+command = "pi"
+title_prefix = "π - "
+icon_text = "π"
+```
+
+Zed removes `title_prefix` and displays the rest as the tab label. The `icon_text` must be a single character. A manual tab name takes precedence over the extension label. Task terminals keep their own names and status icons. If more than one installed extension matches, the first match in extension ID order wins.
+
+Install the extension locally using **Install Dev Extension**. No Rust or WebAssembly code is required for this rule.
+
 ## Rust and WebAssembly
 
 > Please note that most extensions will work properly without any Rust code present. In particular, only language server, context server and debugger extensions require the presence of custom Rust in order to function properly.

@@ -8,6 +8,7 @@ use editor::{
     Editor, EditorSettings, actions::SelectAll, blink_manager::BlinkManager,
     ui_scrollbar_settings_from_raw,
 };
+use extension_host::ExtensionStore;
 use gpui::{
     Action, AnyElement, App, ClipboardEntry, Corners, DismissEvent, Entity, EventEmitter,
     ExternalPaths, FocusHandle, Focusable, Font, KeyContext, KeyDownEvent, Keystroke, MouseButton,
@@ -269,12 +270,19 @@ impl TerminalView {
             )
         });
 
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             focus_in,
             focus_out,
             cx.observe(&blink_manager, |_, _, cx| cx.notify()),
             cx.observe_global::<SettingsStore>(Self::settings_changed),
         ];
+
+        if let Some(store) = ExtensionStore::try_global(cx) {
+            subscriptions.push(cx.observe(&store, |_, _, cx| {
+                cx.emit(ItemEvent::UpdateTab);
+                cx.notify();
+            }));
+        }
 
         Self {
             terminal,
@@ -497,6 +505,33 @@ impl TerminalView {
             .is_some_and(|editor| editor.focus_handle(cx).is_focused(window))
     }
 
+    fn extension_presentation(&self, cx: &App) -> Option<(String, String)> {
+        let terminal = self.terminal.read(cx);
+        if terminal.task().is_some() {
+            return None;
+        }
+        let command = terminal.foreground_process_command_name()?;
+        let store = ExtensionStore::try_global(cx)?;
+        let (label, glyph) = store
+            .read(cx)
+            .terminal_tab_presentation(&command, &terminal.breadcrumb_text)?;
+        Some((label.to_owned(), glyph.to_owned()))
+    }
+
+    fn dynamic_tab_title(&self, truncate: bool, cx: &App) -> String {
+        self.extension_presentation(cx)
+            .map(|(label, _)| label)
+            .unwrap_or_else(|| self.terminal.read(cx).title(truncate))
+    }
+
+    fn tab_title(&self, truncate: bool, cx: &App) -> String {
+        self.custom_title
+            .as_ref()
+            .filter(|title| !title.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| self.dynamic_tab_title(truncate, cx))
+    }
+
     fn finish_renaming(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.rename_editor.take() else {
             return;
@@ -509,7 +544,7 @@ impl TerminalView {
             } else {
                 // Only set custom_title if the text differs from the terminal's dynamic title.
                 // This prevents subtle layout changes when clicking away without making changes.
-                let terminal_title = self.terminal.read(cx).title(true);
+                let terminal_title = self.dynamic_tab_title(true, cx);
                 if new_label == terminal_title {
                     None
                 } else {
@@ -532,10 +567,7 @@ impl TerminalView {
             return;
         }
 
-        let current_label = self
-            .custom_title
-            .clone()
-            .unwrap_or_else(|| self.terminal.read(cx).title(true));
+        let current_label = self.tab_title(true, cx);
 
         let rename_editor = cx.new(|cx| Editor::single_line(window, cx));
         let rename_editor_subscription = cx.subscribe_in(&rename_editor, window, {
@@ -1392,7 +1424,10 @@ fn subscribe_for_terminal_events(
                         cx,
                     ),
                 },
-                Event::BreadcrumbsChanged => cx.emit(ItemEvent::UpdateBreadcrumbs),
+                Event::BreadcrumbsChanged => {
+                    cx.emit(ItemEvent::UpdateBreadcrumbs);
+                    cx.emit(ItemEvent::UpdateTab);
+                }
                 Event::CloseTerminal => cx.emit(ItemEvent::CloseItem),
                 Event::SelectionsChanged => {
                     window.invalidate_character_coordinates();
@@ -1644,7 +1679,11 @@ impl Item for TerminalView {
     fn tab_tooltip_content(&self, cx: &App) -> Option<TabTooltipContent> {
         Some(TabTooltipContent::Custom(Box::new(Tooltip::element({
             let terminal = self.terminal().read(cx);
-            let title = terminal.title(false);
+            let title = if terminal.task().is_some() {
+                terminal.title(false)
+            } else {
+                self.tab_title(false, cx)
+            };
             let pid = terminal.pid_getter()?.fallback_pid();
 
             move |_, _| {
@@ -1664,12 +1703,8 @@ impl Item for TerminalView {
 
     fn tab_content(&self, params: TabContentParams, _window: &Window, cx: &App) -> AnyElement {
         let terminal = self.terminal().read(cx);
-        let title = self
-            .custom_title
-            .as_ref()
-            .filter(|title| !title.trim().is_empty())
-            .cloned()
-            .unwrap_or_else(|| terminal.title(true));
+        let title = self.tab_title(true, cx);
+        let glyph = self.extension_presentation(cx).map(|(_, glyph)| glyph);
 
         let (icon, icon_color, rerun_button) = match terminal.task() {
             Some(terminal_task) => match &terminal_task.status {
@@ -1716,7 +1751,12 @@ impl Item for TerminalView {
                             .when(rerun_button.is_some(), |this| {
                                 this.hover(|style| style.invisible().w_0())
                             })
-                            .child(Icon::new(icon).color(icon_color)),
+                            .when_some(glyph.clone(), |this, glyph| {
+                                this.child(Label::new(glyph).color(icon_color))
+                            })
+                            .when(glyph.is_none(), |this| {
+                                this.child(Icon::new(icon).color(icon_color))
+                            }),
                     )
                     .when_some(rerun_button, |this, rerun_button| {
                         this.child(
@@ -1767,11 +1807,7 @@ impl Item for TerminalView {
     }
 
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString {
-        if let Some(custom_title) = self.custom_title.as_ref().filter(|l| !l.trim().is_empty()) {
-            return custom_title.clone().into();
-        }
-        let terminal = self.terminal().read(cx);
-        terminal.title(detail == 0).into()
+        self.tab_title(detail == 0, cx).into()
     }
 
     fn telemetry_event_text(&self) -> Option<&'static str> {

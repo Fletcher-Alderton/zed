@@ -18404,6 +18404,7 @@ dependencies = [
  "db",
  "dirs",
  "editor",
+ "extension_host",
  "futures 0.3.34",
  "gpui",
  "itertools 0.14.0",
